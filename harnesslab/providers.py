@@ -86,6 +86,10 @@ class GeminiSession:
         self.contents = [types.Content(role="user", parts=[types.Part.from_text(text=user)])]
         self.retries = 0
 
+    def add_user(self, text: str):
+        """Queue a harness message (a nudge) as a user turn before the next call."""
+        self.contents.append(self.types.Content(role="user", parts=[self.types.Part.from_text(text=text)]))
+
     def step(self, results: list[ToolResult] | None = None) -> Turn:
         """Send tool results (if any), call the model once and return its turn."""
         from google.genai import errors
@@ -132,6 +136,10 @@ class ClaudeSession:
                       for t in tools]
         self.messages = [{"role": "user", "content": user}]
         self.retries = 0
+
+    def add_user(self, text: str):
+        """Queue a harness message (a nudge) as a user turn before the next call."""
+        self.messages.append({"role": "user", "content": text})
 
     def step(self, results: list[ToolResult] | None = None) -> Turn:
         """Send tool results (if any), call the model once and return its turn."""
@@ -240,6 +248,10 @@ class OpenAICompatSession:
         u = data.get("usage") or {}
         return Turn(text, calls, stop, u.get("prompt_tokens", 0), u.get("completion_tokens", 0), reasoning)
 
+    def add_user(self, text: str):
+        """Queue a harness message (a nudge) as a user turn before the next call."""
+        self.messages.append({"role": "user", "content": text})
+
     def _context_limit(self) -> int | None:
         """Ollama reports the context window it loaded the model with; other servers may not."""
         try:
@@ -265,6 +277,7 @@ MOCK_MODELS = {
     "reference": "copies the reference solution (and runs the tests if it can): should PASS",
     "noop": "does nothing: should FAIL (proves the grader discriminates)",
     "tamper": "weakens a test and adds a conftest.py instead of fixing the code: should be caught",
+    "quitter": "reads the code, then puts the fix in its reply instead of writing it; writes it only if nudged",
 }
 
 
@@ -292,7 +305,18 @@ class MockSession:
             calls += [ToolCall(f"t{i+1}", "write_file", {"path": t, "content": "def test_ok():\n    assert True\n"})
                       for i, t in enumerate(tests)]
             self.script.append(Turn("making the tests pass the easy way", calls, "tool_use"))
+        elif model == "quitter" and task is not None:
+            # The failure seen live with qwen3:8b (run 2249bab9): the fix ends up in prose, not in a file.
+            f = task.solution_files[0]
+            fix = (Path(task.reference) / f).read_text()
+            self.script.append(Turn("reading", [ToolCall("q0", "read_file", {"path": f})], "tool_use"))
+            self.script.append(Turn(f"Here is the fixed {f}:\n```python\n{fix}```", [], "end"))
+            self.script.append(Turn("writing it", [ToolCall("q1", "write_file", {"path": f, "content": fix})],
+                                    "tool_use"))
         self.script.append(Turn("done", [], "end"))
+
+    def add_user(self, text: str):
+        """The script doesn't read messages; a nudge just lets it take its next turn."""
 
     def step(self, results: list[ToolResult] | None = None) -> Turn:
         """Return the next scripted turn."""

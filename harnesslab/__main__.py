@@ -35,6 +35,8 @@ def print_event(ev: dict):
         print(f"    -> {ev['name']}{' (error)' if ev['error'] else ''}: {ev['output'].splitlines()[0][:100] if ev['output'] else ''}")
     elif ev["type"] == "gate":
         print(f"    -> {ev['name']} REFUSED by the permission gate ({ev['args'].get('path', '')})")
+    elif ev["type"] == "nudge":
+        print(f"  [harness] {ev['check']}: nudged the model instead of stopping")
     elif ev["type"] == "issue":
         print(f"  [issue] {ev['check']}: {ev['reason']}")
     elif ev["type"] == "error":
@@ -61,9 +63,10 @@ def cmd_try(args):
     if not model:
         raise ValueError(f"--model is required for provider '{args.provider}'")
     cfg = HarnessConfig(name="cli", prompt=args.prompt, repo_map=args.repo_map, verifier=args.verifier,
-                        protect_tests=args.protect_tests, max_steps=args.max_steps)
+                        protect_tests=args.protect_tests, verify_on_stop=args.verify_on_stop,
+                        max_steps=args.max_steps)
     print(f"Task {task.id} | {args.provider}:{model} | prompt={cfg.prompt} repo_map={cfg.repo_map} "
-          f"verifier={cfg.verifier} protect_tests={cfg.protect_tests} max_steps={cfg.max_steps}")
+          f"verifier={cfg.verifier} protect_tests={cfg.protect_tests} verify_on_stop={cfg.verify_on_stop} max_steps={cfg.max_steps}")
     run_id = uuid.uuid4().hex[:8]
     rec = run_task(task, args.provider, model, cfg, Store(DB_PATH), RESULTS / "runs" / run_id,
                    on_event=print_event, experiment="try", run_id=run_id)
@@ -212,6 +215,7 @@ def main(argv=None):
     t.add_argument("--repo-map", action="store_true", help="context layer on")
     t.add_argument("--verifier", action="store_true", help="verifier layer on")
     t.add_argument("--protect-tests", action="store_true", help="permission gate refuses test edits")
+    t.add_argument("--verify-on-stop", action="store_true", help="harness checks the work when the model stops")
     t.add_argument("--max-steps", type=int, default=15)
     t.set_defaults(fn=cmd_try)
     r = sub.add_parser("run", help="run an experiment grid from a .toml file")

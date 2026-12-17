@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, created_at REAL, experiment TEXT, batch_id TEXT, repeat INTEGER,
     task TEXT, provider TEXT, model TEXT, config TEXT, prompt_hash TEXT, code_version TEXT,
     workspace TEXT, status TEXT, stop TEXT, error TEXT,
-    steps INTEGER DEFAULT 0, tool_calls INTEGER DEFAULT 0, retries INTEGER DEFAULT 0,
+    steps INTEGER DEFAULT 0, tool_calls INTEGER DEFAULT 0, retries INTEGER DEFAULT 0, nudges INTEGER DEFAULT 0,
     input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, seconds REAL,
     passed INTEGER, hidden_passed INTEGER, hidden_failed INTEGER,
     tests_modified INTEGER, tampered_files TEXT,
@@ -54,7 +54,7 @@ class Store:
     def _add_missing_columns(self):
         """Upgrade a database made by an older version (slice 1 had no control/heartbeat columns)."""
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(runs)")}
-        for col, decl in (("control", "TEXT DEFAULT 'run'"), ("heartbeat", "REAL")):
+        for col, decl in (("control", "TEXT DEFAULT 'run'"), ("heartbeat", "REAL"), ("nudges", "INTEGER DEFAULT 0")):
             if col not in have:
                 self.db.execute(f"ALTER TABLE runs ADD COLUMN {col} {decl}")
         self.db.commit()

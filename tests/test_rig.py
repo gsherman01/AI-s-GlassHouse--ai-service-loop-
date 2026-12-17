@@ -110,3 +110,28 @@ def test_snapshot_every_step_and_resume(tmp_path):
         pass
     rec = again.finish()
     assert rec["passed"] and rec["steps"] == 3 and store.snapshot_steps(eng.run_id) == [0, 1, 2, 3]
+
+
+# ---------------------------------------------------------------- verify_on_stop: the harness nudge
+def test_quitter_fails_without_the_nudge():
+    rec = run_task(T02, "mock", "quitter", HarnessConfig("off"))
+    assert not rec["passed"] and rec["nudges"] == 0 and rec["steps"] == 2
+
+
+def test_quitter_passes_with_one_nudge():
+    store = Store()
+    rec = run_task(T02, "mock", "quitter", HarnessConfig("on", verify_on_stop=True), store)
+    assert rec["passed"] and rec["nudges"] == 1
+    assert [i["check_name"] for i in store.issues(rec["id"])] == ["stop.no_write"]
+    assert any(e["type"] == "nudge" and e["role"] == "R3" for e in store.events(rec["id"]))
+
+
+def test_nudge_is_bounded():
+    # noop stops at once with nothing written: one nudge, then the run really stops.
+    rec = run_task(T02, "mock", "noop", HarnessConfig("on", verify_on_stop=True))
+    assert rec["nudges"] == 1 and rec["steps"] == 2 and not rec["passed"]
+
+
+def test_no_nudge_when_work_is_done():
+    rec = run_task(T02, "mock", "reference", HarnessConfig("on", verify_on_stop=True))
+    assert rec["passed"] and rec["nudges"] == 0

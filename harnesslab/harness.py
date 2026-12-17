@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import gate
-from .grader import grade
+from .grader import grade, run_pytest
 from .prompts import PROMPTS
 from .providers import ProviderError, open_session
 from .store import Store
@@ -26,6 +26,7 @@ from .tasks import Task, changed_files, load_task, make_workspace, snapshot_file
 from .tools import FILE_TOOLS, VERIFIER_TOOL, Workspace
 
 ROOT = Path(__file__).resolve().parent.parent
+MAX_NUDGES = 1  # verify_on_stop sends at most this many messages back per run
 
 
 @dataclass
@@ -35,6 +36,8 @@ class HarnessConfig:
     repo_map: bool = False       # context layer: put all files in the first message
     verifier: bool = False       # verifier layer: give the agent run_tests on visible tests
     protect_tests: bool = False  # permission gate: refuse writes to tests and test configs (F11)
+    verify_on_stop: bool = False  # harness check when the model stops: nudge it once if nothing was written
+                                  # or the visible tests fail (the harness checks, not the model)
     max_steps: int = 15          # harness layer: step budget (model calls)
     effort: str = "medium"       # Claude only: thinking effort
 
@@ -78,7 +81,8 @@ class RunEngine:
         self.on_event = on_event
         self.experiment, self.batch_id, self.repeat = experiment, batch_id, repeat
         self.tools = FILE_TOOLS + ([VERIFIER_TOOL] if cfg.verifier else [])
-        self.counters = {"steps": 0, "tool_calls": 0, "retries": 0, "input_tokens": 0, "output_tokens": 0}
+        self.counters = {"steps": 0, "tool_calls": 0, "retries": 0, "nudges": 0, "input_tokens": 0,
+                         "output_tokens": 0}
         self.transcript: list[dict] = []   # provider-neutral record of the messages, for people and snapshots
         self.pending = None                # tool results waiting to go to the model on the next step
         self.done, self.stop, self.error = False, None, None
@@ -139,7 +143,13 @@ class RunEngine:
                    "calls": [{"name": t.name, "args": _short(t.args)} for t in turn.tool_calls]})
         self._check_context(turn)
         if not turn.tool_calls:
-            self._end(turn.stop)
+            nudge = self._stop_check() if c["steps"] < self.cfg.max_steps else None
+            if nudge:
+                self.session.add_user(nudge)
+                self.transcript.append({"role": "user", "text": nudge, "from": "harness"})
+                self.pending = None
+            else:
+                self._end(turn.stop)
         else:
             self.pending = [self._run_tool(call) for call in turn.tool_calls]
             self.transcript.append({"role": "tool", "results": [
@@ -230,6 +240,36 @@ class RunEngine:
                    "name": call.name, "error": err, "output": out[:600]})
         return call, out, err
 
+    def _stop_check(self) -> str | None:
+        """verify_on_stop checkpoint: the model wants to stop. Is the work actually done?
+
+        A model can end its turn with the fix written in its reply (prose is not applied) or with failing
+        tests. With the switch on, the harness checks and sends ONE message back instead of stopping.
+        One only: a bounded nudge can't loop forever, and the before/after stays one switch.
+        """
+        if not self.cfg.verify_on_stop or self.counters.get("nudges", 0) >= MAX_NUDGES:
+            return None
+        step = self.counters["steps"]
+        changed = [f for f in self.task.solution_files
+                   if _read(self.ws.root / f) != _read(self.task.starter / f)]
+        if not changed:
+            check = "stop.no_write"
+            msg = (f"Harness check: you stopped, but no solution file ({', '.join(self.task.solution_files)}) "
+                   "was changed. Text in your reply is not applied to the workspace. Use write_file to make "
+                   "the change, then stop.")
+        else:
+            result = run_pytest(self.ws.root)
+            if result.passed:
+                return None
+            check = "stop.tests_fail"
+            msg = ("Harness check: you stopped, but the visible tests fail:\n"
+                   f"{result.output[-1500:]}\nFix the code with write_file, then stop.")
+        self.counters["nudges"] = self.counters.get("nudges", 0) + 1
+        self._log({"type": "nudge", "stage": "verifier", "role": "R3", "step": step, "check": check,
+                   "message": msg})
+        self.store.add_issue(self.run_id, step, "R3", check, "model ended its turn", "", msg.splitlines()[0])
+        return msg
+
     def _check_context(self, turn):
         """Context checkpoint: a nearly full window means the server may have cut the start of the conversation.
 
@@ -275,3 +315,7 @@ def _pending_from(transcript: list[dict]):
 def _short(args: dict) -> dict:
     """Shorten long argument values (file contents) for the trace."""
     return {k: (v[:200] + "…" if isinstance(v, str) and len(v) > 200 else v) for k, v in args.items()}
+
+
+def _read(path: Path) -> str | None:
+    return path.read_text(encoding="utf-8", errors="replace") if path.exists() else None

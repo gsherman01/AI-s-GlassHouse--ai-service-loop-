@@ -57,6 +57,7 @@ async function startRun(e) {
   const config = {
     name: "web", prompt: $("sw-prompt").value, repo_map: $("sw-repo_map").checked,
     verifier: $("sw-verifier").checked, protect_tests: $("sw-protect_tests").checked,
+    verify_on_stop: $("sw-verify_on_stop").checked,
     max_steps: Number($("sw-max_steps").value),
   };
   try {
@@ -125,7 +126,7 @@ function renderHead() {
   $("run-title").textContent = `Run ${r.id}${r.task ? " · " + r.task : ""}`;
   const c = r.config || {};
   $("run-meta").textContent = r.provider
-    ? `${r.provider}:${r.model} · prompt=${c.prompt} repo_map=${c.repo_map} verifier=${c.verifier} protect_tests=${c.protect_tests} · step ${r.steps}/${c.max_steps}`
+    ? `${r.provider}:${r.model} · prompt=${c.prompt} repo_map=${c.repo_map} verifier=${c.verifier} protect_tests=${c.protect_tests} verify_on_stop=${c.verify_on_stop} · step ${r.steps}/${c.max_steps}`
     : "starting…";
   $("status").textContent = r.status || "";
   $("status").className = `pill ${r.status || ""}`;
@@ -161,7 +162,8 @@ function addEvent(ev) {
     title = `step ${ev.step}: ${ev.calls.length ? "calls " + ev.calls.map((c) => c.name).join(", ") : "stops (" + ev.stop + ")"}`;
     detail = (ev.text || "").trim();
     if (ev.reasoning_chars) detail = `💭 thinking (${ev.reasoning_chars} chars): ${ev.reasoning.trim().slice(0, 600)}${ev.reasoning_chars > 600 ? "…" : ""}` + (detail ? "\n" + detail : "");
-  } else if (ev.type === "issue") { title = `issue: ${ev.check}`; detail = ev.reason; }
+  } else if (ev.type === "nudge") { title = `harness nudge: ${ev.check}`; detail = ev.message; }
+  else if (ev.type === "issue") { title = `issue: ${ev.check}`; detail = ev.reason; }
   else if (ev.type === "tool") { title = `${ev.name}${ev.error ? " (error)" : ""}`; detail = (ev.output || "").slice(0, 400); }
   else if (ev.type === "gate") { title = `${ev.name} REFUSED`; detail = ev.refused; }
   else if (ev.type === "grade") {
