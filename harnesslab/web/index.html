@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI's GlassHouse</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>AI's GlassHouse</h1>
+  <p>Walk through an AI service loop one step at a time, and see which layer is doing the work.</p>
+</header>
+
+<main>
+  <aside>
+    <section class="card">
+      <h2>New run</h2>
+      <form id="run-form">
+        <label>Task <select id="task"></select></label>
+        <p id="task-prompt" class="hint"></p>
+        <label>Provider <select id="provider"></select></label>
+        <label>Model <input id="model" list="model-list" autocomplete="off"><datalist id="model-list"></datalist></label>
+
+        <fieldset>
+          <legend>Layer switches</legend>
+          <label>Prompt <select id="sw-prompt"></select></label>
+          <label class="check"><input type="checkbox" id="sw-repo_map"> Context: repo map</label>
+          <label class="check"><input type="checkbox" id="sw-verifier"> Verifier: run_tests tool</label>
+          <label class="check"><input type="checkbox" id="sw-protect_tests"> Gate: protect tests</label>
+          <label>Step budget <input type="number" id="sw-max_steps" min="1" max="50"></label>
+        </fieldset>
+        <label class="check"><input type="checkbox" id="start-paused" checked> Start paused (step through it)</label>
+        <button type="submit">Start run</button>
+        <p id="form-error" class="error"></p>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>Recent runs</h2>
+      <ul id="runs" class="runs"></ul>
+    </section>
+  </aside>
+
+  <section id="run-view" class="run-view">
+    <div id="empty" class="card empty">Start a run, or pick one from the list.</div>
+
+    <div id="run" hidden>
+      <div class="card run-head">
+        <div>
+          <h2 id="run-title"></h2>
+          <p id="run-meta" class="hint"></p>
+        </div>
+        <div class="controls">
+          <span id="status" class="pill"></span>
+          <button id="btn-pause" data-action="pause">Pause</button>
+          <button id="btn-step" data-action="step">Step</button>
+          <button id="btn-resume" data-action="resume">Resume</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Layer map <span id="where" class="hint"></span></h3>
+        <ol id="layer-map" class="layer-map"></ol>
+      </div>
+
+      <div class="cols">
+        <div class="card">
+          <h3>Trace</h3>
+          <ol id="events" class="events"></ol>
+        </div>
+        <div class="card">
+          <h3>Save states</h3>
+          <div id="snapshots" class="chips"></div>
+          <div id="snapshot" class="snapshot hint">Pick a step to see what the model had been told up to then.</div>
+          <h3>Issues</h3>
+          <ul id="issues" class="issues"><li class="hint">None yet.</li></ul>
+          <h3>Result</h3>
+          <p id="result" class="hint">Not graded yet.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

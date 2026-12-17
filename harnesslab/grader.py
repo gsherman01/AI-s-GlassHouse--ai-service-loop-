@@ -1,6 +1,7 @@
 """The ruler: runs pytest for the agent's verifier tool and for final hidden-test grading."""
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -12,6 +13,12 @@ from pathlib import Path
 from .tasks import Task
 
 TEST_TIMEOUT_S = 60
+SECRET_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
+
+
+def _test_env() -> dict:
+    """The environment for agent-written code: ours minus anything that looks like a credential (D11)."""
+    return {k: v for k, v in os.environ.items() if not any(m in k.upper() for m in SECRET_MARKERS)}
 
 
 @dataclass
@@ -26,7 +33,8 @@ def run_pytest(workdir: Path, target: str = "tests") -> TestOutcome:
     """Run pytest on target inside workdir and summarise the result."""
     cmd = [sys.executable, "-m", "pytest", target, "-q", "-p", "no:cacheprovider", "--no-header"]
     try:
-        proc = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, timeout=TEST_TIMEOUT_S)
+        proc = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, timeout=TEST_TIMEOUT_S,
+                              env=_test_env())
     except subprocess.TimeoutExpired:
         return TestOutcome(False, 0, 0, f"pytest timed out after {TEST_TIMEOUT_S}s")
     out = (proc.stdout + proc.stderr).strip()

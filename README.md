@@ -35,14 +35,21 @@ run the same coding tasks, and score every attempt with hidden tests the agent n
    ```
 5. Run the agent on a task:
    ```powershell
-   python -m harnesslab try t02_fix_lru --model gemini-3.5-flash --verifier
+   python -m harnesslab try t02_fix_lru --verifier                     # free mock agent (default)
+   python -m harnesslab try t02_fix_lru --provider gemini --verifier   # live model, uses your key
    ```
+
+6. Or use the web app: start the server, then open http://127.0.0.1:8000
+   ```powershell
+   python -m harnesslab serve
+   ```
+   Pick a task, model and layer switches, tick "Start paused", and press Step to walk through the loop.
 
 ## Usage examples
 
 **Input 1: bare harness.** Same model and task, every layer off.
 ```
-python -m harnesslab try t01_parse_duration --prompt minimal
+python -m harnesslab try t01_parse_duration --provider gemini --prompt minimal
 ```
 The agent writes a parser from the task text, gets no feedback, and is graded on hidden edge cases
 (wrong unit order, decimals, repeated units). Output ends with a verdict line of the form
@@ -51,7 +58,7 @@ The agent writes a parser from the task text, gets no feedback, and is graded on
 
 **Input 2: full harness.** Engineered prompt, repo map and verifier switched on.
 ```
-python -m harnesslab try t01_parse_duration --repo-map --verifier
+python -m harnesslab try t01_parse_duration --provider gemini --repo-map --verifier
 ```
 The trace shows the agent running the visible tests, fixing failures and checking edge cases before it stops.
 
