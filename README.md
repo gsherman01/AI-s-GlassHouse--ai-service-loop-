@@ -39,6 +39,12 @@ run the same coding tasks, and score every attempt with hidden tests the agent n
    python -m harnesslab try t02_fix_lru --provider gemini --verifier   # live model, uses your key
    ```
 
+6. Or use the web app: start the server, then open http://127.0.0.1:8000
+   ```powershell
+   python -m harnesslab serve
+   ```
+   Pick a task, model and layer switches, tick "Start paused", and press Step to walk through the loop.
+
 ## Usage examples
 
 **Input 1: bare harness.** Same model and task, every layer off.
