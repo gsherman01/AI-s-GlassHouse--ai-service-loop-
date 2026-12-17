@@ -30,7 +30,7 @@ WEB = Path(__file__).resolve().parent / "web"
 DB_PATH = Path(os.environ.get("HARNESSLAB_DB", ROOT / "results" / "glasshouse.db"))
 RUNS_DIR = DB_PATH.parent / "runs"
 FINISHED = {"done", "error"}
-RESUMABLE = {"mock"}  # providers whose session state is plain data (Ollama joins in slice 4)
+RESUMABLE = {"mock", "ollama"}  # providers whose session state is plain data
 
 app = FastAPI(title="AI's GlassHouse", description="Walk through an AI service loop, one step at a time.")
 
@@ -56,8 +56,19 @@ def tasks():
 @app.get("/api/models")
 def models():
     """Providers and suggested models. Gemini and Claude need keys in .env; the mock is always free."""
-    return {"mock": list(MOCK_MODELS), "gemini": ["gemini-3.5-flash", "gemini-3.5-flash-lite"],
-            "claude": ["claude-haiku-5-5", "claude-sonnet-5-5"]}
+    return {"mock": list(MOCK_MODELS), "ollama": ollama_models(),
+            "gemini": ["gemini-3.5-flash", "gemini-3.5-flash-lite"], "claude": ["claude-haiku-5-5", "claude-sonnet-5-5"]}
+
+
+def ollama_models() -> list[str]:
+    """Models pulled into the local Ollama, or [] if it isn't running."""
+    import httpx
+    root = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1").removesuffix("/v1")
+    try:
+        names = [m["name"] for m in httpx.get(f"{root}/api/tags", timeout=2).json().get("models", [])]
+    except (httpx.HTTPError, ValueError, KeyError):
+        return []
+    return sorted(names, key=lambda n: (n != "qwen3:8b", n))  # the demo model first
 
 
 @app.get("/api/switches")

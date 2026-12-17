@@ -160,7 +160,9 @@ function addEvent(ev) {
   else if (ev.type === "model") {
     title = `step ${ev.step}: ${ev.calls.length ? "calls " + ev.calls.map((c) => c.name).join(", ") : "stops (" + ev.stop + ")"}`;
     detail = (ev.text || "").trim();
-  } else if (ev.type === "tool") { title = `${ev.name}${ev.error ? " (error)" : ""}`; detail = (ev.output || "").slice(0, 400); }
+    if (ev.reasoning_chars) detail = `💭 thinking (${ev.reasoning_chars} chars): ${ev.reasoning.trim().slice(0, 600)}${ev.reasoning_chars > 600 ? "…" : ""}` + (detail ? "\n" + detail : "");
+  } else if (ev.type === "issue") { title = `issue: ${ev.check}`; detail = ev.reason; }
+  else if (ev.type === "tool") { title = `${ev.name}${ev.error ? " (error)" : ""}`; detail = (ev.output || "").slice(0, 400); }
   else if (ev.type === "gate") { title = `${ev.name} REFUSED`; detail = ev.refused; }
   else if (ev.type === "grade") {
     title = `${ev.passed ? "PASS" : "FAIL"}: hidden ${ev.hidden_passed} passed / ${ev.hidden_failed} failed`;
@@ -179,7 +181,7 @@ async function showSnapshot(step, btn) {
   document.querySelectorAll("#snapshots button").forEach((b) => b.classList.toggle("active", b === btn));
   const s = await api(`/api/runs/${current.id}/snapshots/${step}`);
   const msgs = s.transcript.map((m) => {
-    let body = m.text || "";
+    let body = (m.reasoning ? `(thinking: ${m.reasoning.length} chars)\n` : "") + (m.text || "");
     if (m.calls && m.calls.length) body += (body ? "\n" : "") + m.calls.map((c) => `→ ${c.name}(${JSON.stringify(c.args).slice(0, 160)})`).join("\n");
     if (m.results) body = m.results.map((r) => `${r.name}${r.is_error ? " (error)" : ""}: ${r.output.slice(0, 200)}`).join("\n");
     return `<div class="msg"><b>${esc(m.role)}</b>\n${esc(body.slice(0, 1200))}</div>`;

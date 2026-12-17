@@ -1,10 +1,13 @@
-"""Model layer: one Session interface over Gemini, Claude and a scripted mock.
+"""Model layer: one Session interface over Gemini, Claude, any OpenAI-compatible server (Ollama) and a mock.
 
 Each session keeps the provider's native message history, so the harness loop stays provider-neutral.
 No automatic model fallback is used anywhere: a silent model swap would break "model held fixed".
 """
 from __future__ import annotations
 
+import json
+import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +33,7 @@ class Turn:
     stop: str = "end"  # tool_use | end | max_tokens | refusal | other
     input_tokens: int = 0
     output_tokens: int = 0
+    reasoning: str = ""  # thinking text, when the model gives it (shown on the sideline, F17)
 
 
 ToolResult = tuple[ToolCall, str, bool]  # call, output, is_error
@@ -161,6 +165,101 @@ class ClaudeSession:
         return Turn(text, calls, stop, resp.usage.input_tokens, resp.usage.output_tokens)
 
 
+# ---------------------------------------------------------------- OpenAI-compatible (Ollama, local models)
+class OpenAICompatSession:
+    """Chat-completions tool loop over plain HTTP. One adapter for Ollama, vLLM, LM Studio and many hosted APIs.
+
+    Why plain HTTP and not a vendor SDK: the OpenAI chat format is the closest thing to a common standard, so
+    this one class is what makes the harness model-agnostic (D6). The history is plain JSON, so a run on this
+    adapter can be saved and resumed like the mock. The model name is sent as given: no fallback.
+    """
+
+    def __init__(self, model: str, system: str, user: str, tools: list[ToolSpec], base_url: str | None = None,
+                 api_key: str | None = None, timeout_s: float = 600, transport=None, **_):
+        import httpx
+        self.httpx = httpx
+        self.base_url = (base_url or os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1")).rstrip("/")
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self.client = httpx.Client(timeout=timeout_s, headers=headers, transport=transport)
+        self.model = model
+        self.tools = [{"type": "function", "function": {"name": t.name, "description": t.description,
+                                                         "parameters": t.schema}} for t in tools]
+        self.messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        self.retries = 0
+        self.context_limit = None  # filled in after the first call, where the server reports it
+
+    def step(self, results: list[ToolResult] | None = None) -> Turn:
+        """Send tool results (if any), call the model once and return its turn."""
+        for c, out, err in results or []:
+            self.messages.append({"role": "tool", "tool_call_id": c.id,
+                                  "content": ("ERROR: " if err else "") + out})
+        body = {"model": self.model, "messages": self.messages, "tools": self.tools}
+
+        def call():
+            try:
+                r = self.client.post(f"{self.base_url}/chat/completions", json=body)
+            except self.httpx.ConnectError as e:
+                raise ProviderError(f"No model server at {self.base_url}. Is Ollama running?") from e
+            except self.httpx.TimeoutException as e:
+                raise TransientError(f"{self.base_url}: the model took too long to answer") from e
+            if r.status_code == 404:
+                raise ProviderError(f"Model '{self.model}' not found on {self.base_url} "
+                                    f"(for Ollama: ollama pull {self.model})")
+            if r.status_code == 429 or r.status_code >= 500:
+                raise TransientError(f"Model server error {r.status_code}: {r.text[:200]}")
+            if r.status_code >= 400:
+                raise ProviderError(f"Model server error {r.status_code}: {r.text[:200]}")
+            return r.json()
+        data = with_retry(call, self)
+        if self.context_limit is None:
+            self.context_limit = self._context_limit()
+        choice = (data.get("choices") or [{}])[0]
+        msg = choice.get("message") or {}
+        text = msg.get("content") or ""
+        reasoning = msg.get("reasoning") or msg.get("reasoning_content") or ""
+        think = re.search(r"<think>(.*?)</think>", text, re.S)  # some models inline their thinking
+        if think:
+            reasoning = reasoning or think.group(1).strip()
+            text = text.replace(think.group(0), "").strip()
+        calls = []
+        for i, tc in enumerate(msg.get("tool_calls") or []):
+            fn = tc.get("function", {})
+            raw = fn.get("arguments") or "{}"
+            try:
+                args = json.loads(raw) if isinstance(raw, str) else dict(raw)
+            except json.JSONDecodeError:
+                args = {"_unparsed": raw}  # the tool reports a clear error; the model can try again
+            calls.append(ToolCall(tc.get("id") or f"call_{len(self.messages)}_{i}", fn.get("name", ""), args))
+        stored = {"role": "assistant", "content": text}
+        if msg.get("tool_calls"):
+            stored["tool_calls"] = [{"id": c.id, "type": "function",
+                                     "function": {"name": c.name, "arguments": json.dumps(c.args)}} for c in calls]
+        self.messages.append(stored)
+        reason = choice.get("finish_reason") or ""
+        stop = "tool_use" if calls else ("max_tokens" if reason == "length" else "end")
+        u = data.get("usage") or {}
+        return Turn(text, calls, stop, u.get("prompt_tokens", 0), u.get("completion_tokens", 0), reasoning)
+
+    def _context_limit(self) -> int | None:
+        """Ollama reports the context window it loaded the model with; other servers may not."""
+        try:
+            root = self.base_url.removesuffix("/v1")
+            for m in self.client.get(f"{root}/api/ps", timeout=5).json().get("models", []):
+                if m.get("name") == self.model or m.get("model") == self.model:
+                    return m.get("context_length")
+        except Exception:  # not Ollama, or no such endpoint: just don't know
+            pass
+        return None
+
+    # Save-state support: the whole history is plain JSON.
+    def export_state(self) -> dict:
+        return {"messages": self.messages, "context_limit": self.context_limit}
+
+    def load_state(self, state: dict):
+        self.messages = state["messages"]
+        self.context_limit = state.get("context_limit")
+
+
 # ---------------------------------------------------------------- Mock (no API, tests the rig)
 MOCK_MODELS = {
     "reference": "copies the reference solution (and runs the tests if it can): should PASS",
@@ -209,7 +308,7 @@ class MockSession:
             self.step()
 
 
-SESSIONS = {"gemini": GeminiSession, "claude": ClaudeSession, "mock": MockSession}
+SESSIONS = {"gemini": GeminiSession, "claude": ClaudeSession, "ollama": OpenAICompatSession, "mock": MockSession}
 
 
 def open_session(provider: str, **kwargs):
