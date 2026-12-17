@@ -1,0 +1,13 @@
+# E4 (Track B): Claude Code as shipped vs with claude_package/, same tasks, same grader.
+# Uses your Claude Code login and usage. Compare against the best Track A cell from E2.
+name = "e4_claude_code"
+tasks = ["*"]
+repeats = 1
+
+[[models]]
+provider = "claude-code"
+model = "bare"
+
+[[models]]
+provider = "claude-code"
+model = "package"

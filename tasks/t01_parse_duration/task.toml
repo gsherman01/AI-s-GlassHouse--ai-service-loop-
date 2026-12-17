@@ -1,0 +1,13 @@
+title = "Parse a duration string"
+solution_files = ["duration.py"]
+prompt = """
+Implement parse_duration(text) in duration.py. It turns a duration string into whole seconds.
+
+Rules:
+- Units: d (86400 s), h (3600 s), m (60 s), s (1 s). Units are case-insensitive.
+- Each component is a non-negative integer followed by a unit, e.g. "2h", "30m".
+- Components must appear in descending unit order (d, h, m, s) and each unit at most once.
+- Whitespace is allowed around and between components ("2h 5m", " 1d ").
+- Raise ValueError for anything else: empty string, a number without a unit, decimals,
+  negative numbers, unknown units, wrong order or a repeated unit.
+"""

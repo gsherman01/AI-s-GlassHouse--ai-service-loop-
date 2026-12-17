@@ -1,0 +1,13 @@
+title = "Token bucket rate limiter"
+solution_files = ["ratelimit.py"]
+prompt = """
+Implement TokenBucket in ratelimit.py.
+
+- TokenBucket(capacity, rate, clock=None): holds up to `capacity` tokens and refills
+  continuously at `rate` tokens per second. `clock` is a function returning seconds as a float;
+  default time.monotonic. The bucket starts full.
+- allow(cost=1.0) -> bool: if at least `cost` tokens are available, remove them and return True;
+  otherwise return False and remove nothing.
+- available() -> float: current tokens after refill (never above capacity).
+- Raise ValueError if capacity <= 0, rate < 0, cost <= 0, or cost > capacity.
+"""

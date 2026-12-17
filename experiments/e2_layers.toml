@@ -1,0 +1,29 @@
+# E2: model held fixed, one layer switched on at a time, then all together.
+name = "e2_layers"
+tasks = ["*"]
+repeats = 3
+
+[[models]]
+provider = "gemini"
+model = "gemini-3.5-flash-lite"
+
+[[configs]]
+name = "bare"
+
+[[configs]]
+name = "+prompt"
+prompt = "engineered"
+
+[[configs]]
+name = "+context"
+repo_map = true
+
+[[configs]]
+name = "+verifier"
+verifier = true
+
+[[configs]]
+name = "full"
+prompt = "engineered"
+repo_map = true
+verifier = true

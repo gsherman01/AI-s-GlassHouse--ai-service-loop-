@@ -1,0 +1,10 @@
+title = "Fix a buggy LRU cache"
+solution_files = ["lru.py"]
+prompt = """
+lru.py contains an LRUCache that users say is broken: it evicts the wrong entries and can grow
+past its capacity. Fix the bugs so it behaves as a correct least-recently-used cache:
+- get(key) and put(key, value) both count as a use and make that key the most recent.
+- When a put adds a new key and the cache is full, evict the least recently used key first.
+- len(cache) never exceeds capacity. capacity <= 0 raises ValueError.
+Keep the public interface the same.
+"""

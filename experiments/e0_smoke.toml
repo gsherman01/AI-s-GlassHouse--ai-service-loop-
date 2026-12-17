@@ -1,0 +1,21 @@
+# E0: no API cost. Proves the loop, tools, verifier and grader work end to end.
+name = "e0_smoke"
+tasks = ["*"]
+repeats = 1
+
+[[models]]
+provider = "mock"
+model = "reference"   # copies the reference solution: should PASS
+
+[[models]]
+provider = "mock"
+model = "noop"        # does nothing: should FAIL (proves the grader discriminates)
+
+[[configs]]
+name = "bare"
+
+[[configs]]
+name = "full"
+prompt = "engineered"
+repo_map = true
+verifier = true

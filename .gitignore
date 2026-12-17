@@ -1,0 +1,22 @@
+# secrets: never commit
+.env
+
+# local environments and caches
+venv/
+.venv/
+__pycache__/
+.pytest_cache/
+
+# run output (pick evidence to commit on purpose, later)
+results/
+
+# course material from DigiPen: kept locally, not published
+_course/
+
+# build output
+runtime_sim/*.exe
+runtime_sim/*.obj
+runtime_sim/*.pdb
+
+# planning docs and notes: private until Sherman chooses to publish them
+docs/
