@@ -21,7 +21,7 @@ from .tasks import load_all_tasks, load_task, select_tasks
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "results"
 DB_PATH = RESULTS / "glasshouse.db"
-DEFAULT_MODELS = {"mock": "reference", "gemini": "gemini-3.5-flash"}
+DEFAULT_MODELS = {"mock": "reference", "gemini": "gemini-3.5-flash", "ollama": "qwen3:8b"}
 
 
 def print_event(ev: dict):
@@ -29,11 +29,14 @@ def print_event(ev: dict):
     if ev["type"] == "model":
         calls = ", ".join(c["name"] for c in ev["calls"]) or "-"
         text = (ev["text"] or "").strip().replace("\n", " ")[:120]
-        print(f"  [model step {ev['step']}] tools: {calls}  {text}")
+        thought = f"  (thought {ev['reasoning_chars']} chars)" if ev.get("reasoning_chars") else ""
+        print(f"  [model step {ev['step']}] tools: {calls}{thought}  {text}")
     elif ev["type"] == "tool":
         print(f"    -> {ev['name']}{' (error)' if ev['error'] else ''}: {ev['output'].splitlines()[0][:100] if ev['output'] else ''}")
     elif ev["type"] == "gate":
         print(f"    -> {ev['name']} REFUSED by the permission gate ({ev['args'].get('path', '')})")
+    elif ev["type"] == "issue":
+        print(f"  [issue] {ev['check']}: {ev['reason']}")
     elif ev["type"] == "error":
         print(f"  [error] {ev['message']}")
     elif ev["type"] == "grade":
@@ -192,6 +195,10 @@ def cmd_worker(args):
 def main(argv=None):
     """Parse arguments, load keys from .env and dispatch, turning failures into clear messages."""
     load_dotenv(ROOT / ".env")
+    # Model text can hold emoji; a Windows console (cp1252) would crash on them. Print what it can.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     p = argparse.ArgumentParser(prog="harnesslab", description="Measure what each harness layer is worth.")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("validate", help="check the task set").set_defaults(fn=cmd_validate)
@@ -199,7 +206,7 @@ def main(argv=None):
     t = sub.add_parser("try", help="run one task once and watch the agent")
     t.add_argument("task")
     # Default to the free mock so a bare `try` never spends API quota.
-    t.add_argument("--provider", default="mock", choices=["mock", "gemini", "claude"])
+    t.add_argument("--provider", default="mock", choices=["mock", "ollama", "gemini", "claude"])
     t.add_argument("--model", help=f"mock: {', '.join(MOCK_MODELS)}; gemini default {DEFAULT_MODELS['gemini']}")
     t.add_argument("--prompt", default="engineered", choices=["minimal", "engineered"])
     t.add_argument("--repo-map", action="store_true", help="context layer on")

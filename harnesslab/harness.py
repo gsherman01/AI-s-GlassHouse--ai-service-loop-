@@ -131,11 +131,13 @@ class RunEngine:
         c["retries"] = self.session.retries
         c["input_tokens"] += turn.input_tokens
         c["output_tokens"] += turn.output_tokens
-        self.transcript.append({"role": "assistant", "text": turn.text,
+        self.transcript.append({"role": "assistant", "text": turn.text, "reasoning": turn.reasoning,
                                 "calls": [{"id": t.id, "name": t.name, "args": t.args} for t in turn.tool_calls]})
         self._log({"type": "model", "stage": "model", "role": "R3", "step": c["steps"], "text": turn.text,
                    "stop": turn.stop, "tokens": [turn.input_tokens, turn.output_tokens],
+                   "reasoning": turn.reasoning, "reasoning_chars": len(turn.reasoning),
                    "calls": [{"name": t.name, "args": _short(t.args)} for t in turn.tool_calls]})
+        self._check_context(turn)
         if not turn.tool_calls:
             self._end(turn.stop)
         else:
@@ -227,6 +229,22 @@ class RunEngine:
         self._log({"type": "tool", "stage": "verifier" if call.name == "run_tests" else "tool", "step": step,
                    "name": call.name, "error": err, "output": out[:600]})
         return call, out, err
+
+    def _check_context(self, turn):
+        """Context checkpoint: a nearly full window means the server may have cut the start of the conversation.
+
+        Local servers such as Ollama load a model with a fixed window (4096 tokens by default here) and drop
+        the oldest text when it overflows, without an error. The system prompt goes first. That is a context
+        layer failure that looks like a model failure, so it is logged as an issue an engineer can see.
+        """
+        limit = getattr(self.session, "context_limit", None)
+        if limit and turn.input_tokens >= 0.9 * limit:
+            reason = (f"prompt used {turn.input_tokens} of a {limit}-token context window; "
+                      "older messages may have been cut (raise the server's context length)")
+            self._log({"type": "issue", "stage": "model", "role": "R3", "step": self.counters["steps"],
+                       "check": "context.window", "reason": reason})
+            self.store.add_issue(self.run_id, self.counters["steps"], "R3", "context.window",
+                                 f"input_tokens={turn.input_tokens}", "", reason)
 
     def _end(self, stop: str, error: str | None = None):
         self.done, self.stop, self.error = True, stop, error
