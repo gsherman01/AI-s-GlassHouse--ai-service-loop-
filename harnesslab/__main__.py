@@ -175,6 +175,20 @@ def cmd_models(_args):
     return 0
 
 
+def cmd_serve(args):
+    """Start the API server and web page (needs fastapi and uvicorn)."""
+    import uvicorn
+    print(f"AI's GlassHouse on http://{args.host}:{args.port}  (Ctrl+C to stop)")
+    uvicorn.run("harnesslab.api:app", host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
+def cmd_worker(args):
+    """Internal: run one run in this process, steered through the database (started by the API)."""
+    from .worker import main as worker_main
+    return worker_main(args.db, args.spec, args.resume)
+
+
 def main(argv=None):
     """Parse arguments, load keys from .env and dispatch, turning failures into clear messages."""
     load_dotenv(ROOT / ".env")
@@ -205,6 +219,15 @@ def main(argv=None):
     sh = sub.add_parser("show", help="print one run's trace, issues and save states")
     sh.add_argument("run_id")
     sh.set_defaults(fn=cmd_show)
+    sv = sub.add_parser("serve", help="start the web app (API + page)")
+    sv.add_argument("--host", default="127.0.0.1")  # local only: the page can start runs on this machine
+    sv.add_argument("--port", type=int, default=8000)
+    sv.set_defaults(fn=cmd_serve)
+    w = sub.add_parser("worker", help=argparse.SUPPRESS)
+    w.add_argument("db")
+    w.add_argument("spec")
+    w.add_argument("--resume", action="store_true")
+    w.set_defaults(fn=cmd_worker)
     args = p.parse_args(argv)
     try:
         return args.fn(args)

@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS runs (
     steps INTEGER DEFAULT 0, tool_calls INTEGER DEFAULT 0, retries INTEGER DEFAULT 0,
     input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, seconds REAL,
     passed INTEGER, hidden_passed INTEGER, hidden_failed INTEGER,
-    tests_modified INTEGER, tampered_files TEXT
+    tests_modified INTEGER, tampered_files TEXT,
+    control TEXT DEFAULT 'run', heartbeat REAL
 );
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, step INTEGER, type TEXT, stage TEXT, role TEXT,
@@ -44,10 +45,19 @@ class Store:
     def __init__(self, path: str | Path = ":memory:"):
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path), timeout=10)
+        self.db = sqlite3.connect(str(path), timeout=10, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")  # readers don't block the writer (API + workers)
         self.db.executescript(SCHEMA)
+        self._add_missing_columns()
+
+    def _add_missing_columns(self):
+        """Upgrade a database made by an older version (slice 1 had no control/heartbeat columns)."""
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(runs)")}
+        for col, decl in (("control", "TEXT DEFAULT 'run'"), ("heartbeat", "REAL")):
+            if col not in have:
+                self.db.execute(f"ALTER TABLE runs ADD COLUMN {col} {decl}")
+        self.db.commit()
 
     # ---------------------------------------------------------------- runs
     def create_run(self, rec: dict):
@@ -65,6 +75,9 @@ class Store:
     def get_run(self, run_id: str) -> dict | None:
         row = self.db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
         return _dec(row) if row else None
+
+    def recent_runs(self, limit: int = 50) -> list[dict]:
+        return [_dec(r) for r in self.db.execute("SELECT * FROM runs ORDER BY created_at DESC LIMIT ?", (limit,))]
 
     def runs(self, experiment: str | None = None, batch_id: str | None = None) -> list[dict]:
         """List runs, optionally filtered by experiment and batch, oldest first."""
