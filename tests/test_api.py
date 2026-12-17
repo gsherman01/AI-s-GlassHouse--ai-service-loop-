@@ -64,3 +64,8 @@ def test_bad_input_is_a_clear_error(client):
     assert client.post("/api/runs", json={"task": "nope"}).status_code == 404
     assert client.post("/api/runs", json={"task": "t02_fix_lru", "model": "refrence"}).status_code == 400
     assert client.post("/api/runs", json={"task": "t02_fix_lru", "config": {"bogus": 1}}).status_code == 400
+
+
+def test_page_is_served(client):
+    assert "AI's GlassHouse" in client.get("/").text
+    assert client.get("/static/app.js").status_code == 200
