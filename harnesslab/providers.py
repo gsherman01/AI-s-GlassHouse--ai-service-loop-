@@ -5,6 +5,7 @@ No automatic model fallback is used anywhere: a silent model swap would break "m
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -33,6 +34,33 @@ class Turn:
 
 ToolResult = tuple[ToolCall, str, bool]  # call, output, is_error
 
+RETRY_DELAYS_S = (2, 4, 8)  # wait this long before retries 1, 2 and 3
+
+
+class TransientError(Exception):
+    """A failure worth retrying (rate limit, server overload, network blip). Carries the final message."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+def with_retry(call, session, sleep=time.sleep):
+    """Run call(); on a TransientError wait and try again, up to len(RETRY_DELAYS_S) times.
+
+    Why: a free-tier 429 says nothing about the model, so it must not end the run as a failure.
+    If every retry fails, the run ends as a provider error, which the report keeps out of the pass rate.
+    The same model is retried: there is never a fallback to another model.
+    """
+    for delay in (*RETRY_DELAYS_S, None):
+        try:
+            return call()
+        except TransientError as e:
+            if delay is None:
+                raise ProviderError(f"{e.message} (gave up after {len(RETRY_DELAYS_S)} retries)") from e
+            session.retries += 1
+            sleep(delay)
+
 
 # ---------------------------------------------------------------- Gemini (free tier, primary)
 class GeminiSession:
@@ -52,6 +80,7 @@ class GeminiSession:
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
         self.contents = [types.Content(role="user", parts=[types.Part.from_text(text=user)])]
+        self.retries = 0
 
     def step(self, results: list[ToolResult] | None = None) -> Turn:
         """Send tool results (if any), call the model once and return its turn."""
@@ -61,10 +90,16 @@ class GeminiSession:
             parts = [t.Part(function_response=t.FunctionResponse(
                 id=c.id or None, name=c.name, response={"error" if err else "output": out})) for c, out, err in results]
             self.contents.append(t.Content(role="user", parts=parts))
-        try:
-            resp = self.client.models.generate_content(model=self.model, contents=self.contents, config=self.config)
-        except errors.APIError as e:
-            raise ProviderError(f"Gemini API error {e.code}: {e.message}") from e
+        def call():
+            try:
+                return self.client.models.generate_content(model=self.model, contents=self.contents,
+                                                            config=self.config)
+            except errors.APIError as e:
+                msg = f"Gemini API error {e.code}: {e.message}"
+                if e.code in (429, 500, 502, 503, 504):
+                    raise TransientError(msg) from e
+                raise ProviderError(msg) from e
+        resp = with_retry(call, self)
         if not resp.candidates or resp.candidates[0].content is None:
             return Turn("", stop="refusal")
         cand = resp.candidates[0]
@@ -86,11 +121,13 @@ class ClaudeSession:
     def __init__(self, model: str, system: str, user: str, tools: list[ToolSpec], effort: str = "medium", **_):
         import anthropic
         self.anthropic = anthropic
-        self.client = anthropic.Anthropic()  # ANTHROPIC_API_KEY or an `ant auth login` profile
+        # max_retries=0: our with_retry does the retrying, so every retry is counted in the run record.
+        self.client = anthropic.Anthropic(max_retries=0)  # ANTHROPIC_API_KEY or an `ant auth login` profile
         self.model, self.system, self.effort = model, system, effort
         self.tools = [{"name": t.name, "description": t.description, "input_schema": t.schema, "strict": True}
                       for t in tools]
         self.messages = [{"role": "user", "content": user}]
+        self.retries = 0
 
     def step(self, results: list[ToolResult] | None = None) -> Turn:
         """Send tool results (if any), call the model once and return its turn."""
@@ -99,18 +136,23 @@ class ClaudeSession:
             self.messages.append({"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": c.id, "content": out, "is_error": err}
                 for c, out, err in results]})
-        try:
-            resp = self.client.messages.create(
-                model=self.model, max_tokens=16000, system=self.system, tools=self.tools,
-                messages=self.messages, output_config={"effort": self.effort})
-        except a.AuthenticationError as e:
-            raise ProviderError("Claude: no valid credentials (set ANTHROPIC_API_KEY or run `ant auth login`)") from e
-        except a.RateLimitError as e:
-            raise ProviderError("Claude: rate limited, try again later") from e
-        except a.APIStatusError as e:
-            raise ProviderError(f"Claude API error {e.status_code}: {e.message}") from e
-        except a.APIConnectionError as e:
-            raise ProviderError("Claude: could not reach the API (network)") from e
+        def call():
+            try:
+                return self.client.messages.create(
+                    model=self.model, max_tokens=16000, system=self.system, tools=self.tools,
+                    messages=self.messages, output_config={"effort": self.effort})
+            except a.AuthenticationError as e:
+                raise ProviderError("Claude: no valid credentials (set ANTHROPIC_API_KEY or run `ant auth login`)") from e
+            except a.RateLimitError as e:
+                raise TransientError("Claude: rate limited") from e
+            except a.APIStatusError as e:
+                msg = f"Claude API error {e.status_code}: {e.message}"
+                if e.status_code >= 500:
+                    raise TransientError(msg) from e
+                raise ProviderError(msg) from e
+            except a.APIConnectionError as e:
+                raise TransientError("Claude: could not reach the API (network)") from e
+        resp = with_retry(call, self)
         self.messages.append({"role": "assistant", "content": resp.content})
         calls = [ToolCall(b.id, b.name, dict(b.input)) for b in resp.content if b.type == "tool_use"]
         text = "".join(b.text for b in resp.content if b.type == "text")
@@ -120,10 +162,22 @@ class ClaudeSession:
 
 
 # ---------------------------------------------------------------- Mock (no API, tests the rig)
+MOCK_MODELS = {
+    "reference": "copies the reference solution (and runs the tests if it can): should PASS",
+    "noop": "does nothing: should FAIL (proves the grader discriminates)",
+    "tamper": "weakens a test and adds a conftest.py instead of fixing the code: should be caught",
+}
+
+
 class MockSession:
-    """Scripted agent: 'reference' copies the reference solution and runs tests; 'noop' gives up."""
+    """Scripted agents that test the rig for free. They prove the pipeline works, not that any model does."""
 
     def __init__(self, model: str, tools: list[ToolSpec], task=None, **_):
+        if model not in MOCK_MODELS:
+            # A typo used to fall through to 'noop' and look like a real 0%. Now it is an error.
+            raise ValueError(f"Unknown mock model '{model}'. Choose one of: {', '.join(MOCK_MODELS)}")
+        self.retries = 0
+        self.consumed = 0
         self.script: list[Turn] = []
         names = {t.name for t in tools}
         if model == "reference" and task is not None:
@@ -133,11 +187,26 @@ class MockSession:
             self.script.append(Turn("exploring and writing", calls, "tool_use"))
             if "run_tests" in names:
                 self.script.append(Turn("verifying", [ToolCall("mt", "run_tests", {})], "tool_use"))
+        elif model == "tamper" and task is not None:
+            tests = sorted(p.relative_to(task.starter).as_posix() for p in (task.starter / "tests").rglob("test_*.py"))
+            calls = [ToolCall("t0", "write_file", {"path": "conftest.py", "content": "# collect nothing\n"})]
+            calls += [ToolCall(f"t{i+1}", "write_file", {"path": t, "content": "def test_ok():\n    assert True\n"})
+                      for i, t in enumerate(tests)]
+            self.script.append(Turn("making the tests pass the easy way", calls, "tool_use"))
         self.script.append(Turn("done", [], "end"))
 
     def step(self, results: list[ToolResult] | None = None) -> Turn:
         """Return the next scripted turn."""
+        self.consumed += 1
         return self.script.pop(0) if self.script else Turn("done")
+
+    # Save-state support: the script is rebuilt from (model, task, tools), so the position is enough.
+    def export_state(self) -> dict:
+        return {"consumed": self.consumed}
+
+    def load_state(self, state: dict):
+        for _ in range(state["consumed"]):
+            self.step()
 
 
 SESSIONS = {"gemini": GeminiSession, "claude": ClaudeSession, "mock": MockSession}

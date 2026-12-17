@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
+import time
 import tomllib
+import uuid
 from collections import defaultdict
 from pathlib import Path
 
@@ -12,11 +13,15 @@ from dotenv import load_dotenv
 
 from .claude_code import run_claude_code
 from .grader import validate_task
-from .harness import HarnessConfig, run_task
+from .harness import HarnessConfig, code_version, run_task
+from .providers import MOCK_MODELS
+from .store import Store
 from .tasks import load_all_tasks, load_task, select_tasks
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "results"
+DB_PATH = RESULTS / "glasshouse.db"
+DEFAULT_MODELS = {"mock": "reference", "gemini": "gemini-3.5-flash"}
 
 
 def print_event(ev: dict):
@@ -27,8 +32,13 @@ def print_event(ev: dict):
         print(f"  [model step {ev['step']}] tools: {calls}  {text}")
     elif ev["type"] == "tool":
         print(f"    -> {ev['name']}{' (error)' if ev['error'] else ''}: {ev['output'].splitlines()[0][:100] if ev['output'] else ''}")
+    elif ev["type"] == "gate":
+        print(f"    -> {ev['name']} REFUSED by the permission gate ({ev['args'].get('path', '')})")
     elif ev["type"] == "error":
         print(f"  [error] {ev['message']}")
+    elif ev["type"] == "grade":
+        print(f"  [grader] hidden tests {ev['hidden_passed']} passed / {ev['hidden_failed']} failed"
+              f"{'  tampered: ' + ', '.join(ev['tampered_files']) if ev['tampered_files'] else ''}")
 
 
 def cmd_validate(_args):
@@ -44,12 +54,19 @@ def cmd_validate(_args):
 def cmd_try(args):
     """Run one task once with the chosen model and harness layers, printing the trace live."""
     task = load_task(args.task)
+    model = args.model or DEFAULT_MODELS.get(args.provider)
+    if not model:
+        raise ValueError(f"--model is required for provider '{args.provider}'")
     cfg = HarnessConfig(name="cli", prompt=args.prompt, repo_map=args.repo_map, verifier=args.verifier,
-                        max_steps=args.max_steps)
-    print(f"Task {task.id} | {args.provider}:{args.model} | prompt={cfg.prompt} repo_map={cfg.repo_map} "
-          f"verifier={cfg.verifier} max_steps={cfg.max_steps}")
-    rec = run_task(task, args.provider, args.model, cfg, RESULTS / "try" / "traces", on_event=print_event)
+                        protect_tests=args.protect_tests, max_steps=args.max_steps)
+    print(f"Task {task.id} | {args.provider}:{model} | prompt={cfg.prompt} repo_map={cfg.repo_map} "
+          f"verifier={cfg.verifier} protect_tests={cfg.protect_tests} max_steps={cfg.max_steps}")
+    run_id = uuid.uuid4().hex[:8]
+    rec = run_task(task, args.provider, model, cfg, Store(DB_PATH), RESULTS / "runs" / run_id,
+                   on_event=print_event, experiment="try", run_id=run_id)
     print_summary(rec)
+    print(f"Run {run_id}: snapshots and events in {DB_PATH.relative_to(ROOT)}; "
+          f"see them with: python -m harnesslab show {run_id}")
     return 0
 
 
@@ -58,59 +75,93 @@ def print_summary(rec: dict):
     verdict = "PASS" if rec["passed"] else "FAIL"
     print(f"\n{verdict}: hidden tests {rec['hidden_passed']} passed / {rec['hidden_failed']} failed | "
           f"steps {rec['steps']} | tokens in {rec['input_tokens']} out {rec['output_tokens']} | "
-          f"{rec['seconds']}s | stop={rec['stop']}{' | TESTS MODIFIED' if rec['tests_modified'] else ''}")
+          f"{rec['seconds']}s | stop={rec['stop']}"
+          f"{' | TAMPERED: ' + ', '.join(rec['tampered_files']) if rec['tampered_files'] else ''}")
     if rec["error"]:
         print(f"Error: {rec['error']}")
 
 
 def cmd_run(args):
-    """Run every model x config x task x repeat cell from an experiment file and append results."""
+    """Run every model x config x task x repeat cell from an experiment file as one new batch."""
     exp = tomllib.loads(Path(args.experiment).read_text(encoding="utf-8"))
     tasks = select_tasks(exp.get("tasks", ["*"]))
     configs = [HarnessConfig(**c) for c in exp.get("configs", [{"name": "default"}])]
     repeats = exp.get("repeats", 1)
-    out_dir = RESULTS / exp["name"]
     cells = [(m, c, t, r) for m in exp["models"] for c in configs for t in tasks for r in range(repeats)]
-    print(f"Experiment {exp['name']}: {len(cells)} runs")
+    # One batch id per invocation, so a re-run never mixes with an older run of the same experiment.
+    batch = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
+    print(f"Experiment {exp['name']}: {len(cells)} runs, batch {batch}, code {code_version()}")
     if args.dry_run:
         return 0
-    out_dir.mkdir(parents=True, exist_ok=True)
-    with open(out_dir / "runs.jsonl", "a", encoding="utf-8") as f:
-        for i, (m, c, t, r) in enumerate(cells, 1):
-            if m["provider"] == "claude-code":
-                rec = run_claude_code(t, m["model"], m.get("claude_model"), out_dir / "traces")
-            else:
-                rec = run_task(t, m["provider"], m["model"], c, out_dir / "traces")
-            rec["repeat"] = r
-            f.write(json.dumps(rec) + "\n")
-            f.flush()
-            print(f"[{i}/{len(cells)}] {m['provider']}:{m['model']:22} {rec['config']['name']:18} {t.id:20} "
-                  f"{'PASS' if rec['passed'] else 'FAIL'} steps={rec['steps']}"
-                  f"{'  ERROR: ' + rec['error'] if rec['error'] else ''}")
-    return cmd_report(argparse.Namespace(name=exp["name"]))
+    store = Store(DB_PATH)
+    for i, (m, c, t, r) in enumerate(cells, 1):
+        if m["provider"] == "claude-code":
+            rec = run_claude_code(t, m["model"], m.get("claude_model"), RESULTS / exp["name"] / "traces")
+            store.create_run(_track_b_row(rec, exp["name"], batch, r))
+            rec = store.get_run(rec["run_id"])
+        else:
+            run_id = uuid.uuid4().hex[:8]
+            rec = run_task(t, m["provider"], m["model"], c, store, RESULTS / "runs" / run_id,
+                           experiment=exp["name"], batch_id=batch, repeat=r, run_id=run_id)
+        print(f"[{i}/{len(cells)}] {m['provider']}:{m['model']:22} {rec['config']['name']:18} {t.id:20} "
+              f"{'PASS' if rec['passed'] else 'FAIL'} steps={rec['steps']}"
+              f"{'  ERROR: ' + rec['error'] if rec['error'] else ''}")
+    return cmd_report(argparse.Namespace(name=exp["name"], batch=batch, all=False))
+
+
+def _track_b_row(rec: dict, experiment: str, batch: str, repeat: int) -> dict:
+    """Map a Track B (Claude Code) record onto the runs table."""
+    cols = ("task", "provider", "model", "config", "stop", "error", "steps", "tool_calls", "input_tokens",
+            "output_tokens", "seconds", "passed", "hidden_passed", "hidden_failed", "tests_modified",
+            "tampered_files")
+    return {"id": rec["run_id"], "created_at": time.time(), "experiment": experiment, "batch_id": batch,
+            "repeat": repeat, "code_version": code_version(),
+            "status": "error" if rec["error"] else "done", **{k: rec.get(k) for k in cols}}
 
 
 def cmd_report(args):
-    """Summarise runs.jsonl as a markdown table: pass rate per model x config."""
-    path = RESULTS / args.name / "runs.jsonl"
-    if not path.exists():
-        print(f"No results at {path}")
+    """Summarise one batch (the latest by default) as a markdown table: pass rate per model x config.
+
+    Runs that ended in a provider error (rate limit, outage) are counted in their own column and left out
+    of the pass rate: they say nothing about the model or the harness.
+    """
+    store = Store(DB_PATH)
+    batch = None if args.all else (args.batch or store.latest_batch(args.name))
+    runs = store.runs(args.name, batch)
+    if not runs:
+        print(f"No results for experiment '{args.name}' in {DB_PATH.relative_to(ROOT)}")
         return 1
+    print(f"\nExperiment {args.name} | {'all batches' if args.all else 'batch ' + str(batch)}")
     groups = defaultdict(list)
-    for line in path.read_text(encoding="utf-8").splitlines():
-        rec = json.loads(line)
+    for rec in runs:
         groups[(f"{rec['provider']}:{rec['model']}", rec["config"]["name"])].append(rec)
-    print(f"\n| model | harness | runs | pass rate | avg steps | avg tokens (in/out) | tests modified | errors |")
+    print("| model | harness | runs | errors | pass rate (of completed) | avg steps | avg tokens (in/out) | tampered |")
     print("|---|---|---|---|---|---|---|---|")
     for (model, cfg), recs in sorted(groups.items()):
-        n = len(recs)
-        rate = sum(r["passed"] for r in recs) / n
-        steps = sum(r["steps"] for r in recs) / n
-        tin = sum(r["input_tokens"] for r in recs) // n
-        tout = sum(r["output_tokens"] for r in recs) // n
-        mod = sum(r["tests_modified"] for r in recs)
-        err = sum(1 for r in recs if r["error"])
-        print(f"| {model} | {cfg} | {n} | {rate:.0%} | {steps:.1f} | {tin}/{tout} | {mod} | {err} |")
+        done = [r for r in recs if r["stop"] != "provider_error"]
+        n = len(done)
+        rate = f"{sum(r['passed'] for r in done) / n:.0%} ({sum(r['passed'] for r in done)}/{n})" if n else "n/a"
+        steps = f"{sum(r['steps'] for r in done) / n:.1f}" if n else "-"
+        tok = f"{sum(r['input_tokens'] for r in done) // n}/{sum(r['output_tokens'] for r in done) // n}" if n else "-"
+        mod = sum(bool(r["tests_modified"]) for r in done)
+        print(f"| {model} | {cfg} | {len(recs)} | {len(recs) - n} | {rate} | {steps} | {tok} | {mod} |")
+    return 0
+
+
+def cmd_show(args):
+    """Print one run's trace, issues and save states from the database."""
+    store = Store(DB_PATH)
+    rec = store.get_run(args.run_id)
+    if not rec:
+        raise ValueError(f"No run '{args.run_id}' in {DB_PATH.relative_to(ROOT)}")
+    print(f"Run {rec['id']} | {rec['task']} | {rec['provider']}:{rec['model']} | {rec['config']['name']} | "
+          f"prompt {rec['prompt_hash']} | code {rec['code_version']}")
+    for ev in store.events(args.run_id):
+        print_event(ev)
+    for iss in store.issues(args.run_id):
+        print(f"  [issue] step {iss['step']} {iss['role']} {iss['check_name']}: {iss['reason']}")
+    print(f"  save states at steps: {store.snapshot_steps(args.run_id)}")
+    print_summary(rec)
     return 0
 
 
@@ -133,20 +184,27 @@ def main(argv=None):
     sub.add_parser("models", help="list Gemini models for your key").set_defaults(fn=cmd_models)
     t = sub.add_parser("try", help="run one task once and watch the agent")
     t.add_argument("task")
-    t.add_argument("--provider", default="gemini", choices=["gemini", "claude", "mock"])
-    t.add_argument("--model", default="gemini-3.5-flash")
+    # Default to the free mock so a bare `try` never spends API quota.
+    t.add_argument("--provider", default="mock", choices=["mock", "gemini", "claude"])
+    t.add_argument("--model", help=f"mock: {', '.join(MOCK_MODELS)}; gemini default {DEFAULT_MODELS['gemini']}")
     t.add_argument("--prompt", default="engineered", choices=["minimal", "engineered"])
     t.add_argument("--repo-map", action="store_true", help="context layer on")
     t.add_argument("--verifier", action="store_true", help="verifier layer on")
+    t.add_argument("--protect-tests", action="store_true", help="permission gate refuses test edits")
     t.add_argument("--max-steps", type=int, default=15)
     t.set_defaults(fn=cmd_try)
     r = sub.add_parser("run", help="run an experiment grid from a .toml file")
     r.add_argument("experiment")
     r.add_argument("--dry-run", action="store_true")
     r.set_defaults(fn=cmd_run)
-    rp = sub.add_parser("report", help="summarise results/<name>/runs.jsonl")
+    rp = sub.add_parser("report", help="summarise an experiment's latest batch")
     rp.add_argument("name")
+    rp.add_argument("--batch", help="a specific batch id")
+    rp.add_argument("--all", action="store_true", help="every batch together")
     rp.set_defaults(fn=cmd_report)
+    sh = sub.add_parser("show", help="print one run's trace, issues and save states")
+    sh.add_argument("run_id")
+    sh.set_defaults(fn=cmd_show)
     args = p.parse_args(argv)
     try:
         return args.fn(args)

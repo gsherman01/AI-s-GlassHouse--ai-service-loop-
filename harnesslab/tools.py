@@ -1,13 +1,14 @@
 """Actions layer: the tools the agent may call, confined to its workspace folder."""
 from __future__ import annotations
 
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 from .grader import run_pytest
 
 MAX_READ_CHARS = 20_000
-SKIP_DIRS = {"__pycache__", ".pytest_cache"}
+SKIP_DIRS = {"__pycache__", ".pytest_cache", ".git"}
 
 
 @dataclass
@@ -45,6 +46,8 @@ class Workspace:
         p = (self.root / rel).resolve()
         if p != self.root and self.root not in p.parents:
             raise PermissionError(f"path escapes workspace: {rel}")
+        if ".git" in p.relative_to(self.root).parts:
+            raise PermissionError(f"the save-state history (.git) is off limits: {rel}")
         return p
 
     def execute(self, name: str, args: dict) -> tuple[str, bool]:
@@ -68,6 +71,32 @@ class Workspace:
             return f"unknown tool: {name}", True
         except (KeyError, OSError, PermissionError, UnicodeDecodeError) as e:
             return f"{type(e).__name__}: {e}", True
+
+    # ---------------------------------------------------------------- save states (S8)
+    # The workspace is its own small git repo: one commit per step gives a snapshot of the files that can
+    # be diffed or restored. The agent can't see or touch .git (list_files skips it, _resolve refuses it).
+    def git_init(self) -> bool:
+        """Start the save-state history. Returns False if git is not available."""
+        try:
+            self._git("init", "-q")
+            self._git("config", "core.autocrlf", "false")  # store files byte for byte
+            (self.root / ".git" / "info" / "exclude").write_text("__pycache__/\n.pytest_cache/\n")
+            return True
+        except (OSError, subprocess.CalledProcessError):
+            return False
+
+    def git_commit(self, message: str) -> str | None:
+        """Commit the current files and return the short commit id (None if git is unavailable)."""
+        try:
+            self._git("add", "-A")
+            self._git("-c", "user.name=harnesslab", "-c", "user.email=harnesslab@localhost",
+                      "commit", "-q", "--allow-empty", "--no-verify", "-m", message)
+            return self._git("rev-parse", "--short", "HEAD").strip()
+        except (OSError, subprocess.CalledProcessError):
+            return None
+
+    def _git(self, *args: str) -> str:
+        return subprocess.run(["git", *args], cwd=self.root, capture_output=True, text=True, check=True).stdout
 
     def repo_map(self) -> str:
         """Return every file's path and content, used by the context layer when switched on."""

@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 
 from .grader import grade
-from .tasks import Task, make_workspace, snapshot_tests
+from .tasks import Task, changed_files, make_workspace, snapshot_files
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent / "claude_package"
 TIMEOUT_S = 600
@@ -32,7 +32,7 @@ def run_claude_code(task: Task, setup: str, claude_model: str | None = None,
     ws = make_workspace(task)
     if setup == "package":
         shutil.copytree(PACKAGE_DIR, ws, dirs_exist_ok=True)
-    tests_before = snapshot_tests(ws)
+    files_before = snapshot_files(ws, task.solution_files)
     t0 = time.time()
     if not claude:
         rec["stop"], rec["error"] = "provider_error", "`claude` CLI not found on PATH (install Claude Code)"
@@ -61,6 +61,8 @@ def run_claude_code(task: Task, setup: str, claude_model: str | None = None,
             rec["stop"], rec["error"] = "provider_error", "could not parse claude JSON output"
     outcome = grade(task, ws)
     rec.update(seconds=round(time.time() - t0, 1), passed=outcome.passed, hidden_passed=outcome.n_passed,
-               hidden_failed=outcome.n_failed, tests_modified=snapshot_tests(ws) != tests_before)
+               hidden_failed=outcome.n_failed)
+    rec["tampered_files"] = changed_files(files_before, snapshot_files(ws, task.solution_files))
+    rec["tests_modified"] = bool(rec["tampered_files"])
     shutil.rmtree(ws, ignore_errors=True)
     return rec
