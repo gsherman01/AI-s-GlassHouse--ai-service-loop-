@@ -8,10 +8,10 @@ A teaching aid, not part of the capstone app. `runtime_sim.cpp` simulates Harnes
 **The thesis you can watch:** the scripted brain is identical in every run. Only the harness switches
 change, and the PASS/FAIL verdict changes with them.
 
-## How it differs from `01_harness_loop.cpp`
-`docs/lessons/claude-code-harness/code/01_harness_loop.cpp` models **Claude Code's own harness**:
-permission modes, hooks, parallel read-only tools, deferred tools, compaction and subagents.
-This program models **HarnessLab's experiment pipeline end to end**:
+## How it differs from the Claude Code lesson
+An earlier lesson file, `01_harness_loop.cpp`, models **Claude Code's own harness**: permission modes,
+hooks, parallel read-only tools, deferred tools, compaction and subagents. It is in the author's private notes and
+is not part of this repository. This program models **HarnessLab's experiment pipeline end to end**:
 
     task intake -> context -> prompt -> model adapter -> (plan) -> loop + step budget
       -> permission gate -> verifier -> hidden-test grade -> trace -> report line
@@ -42,14 +42,14 @@ the `cl` line alone is enough. `capture_samples.ps1` regenerates `samples\`.
 ## Switches
 | Switch | Layer | In HarnessLab today? |
 |---|---|---|
-| `--provider gemini\|claude\|local` | model adapter | gemini, claude yes; local **planned** |
+| `--provider gemini\|claude\|local` | model adapter | yes (local = Ollama, `--provider ollama`) |
 | `--prompt minimal\|engineered` | prompt | yes (`prompts.py`) |
 | `--repo-map` | context | yes (`HarnessConfig.repo_map`) |
 | `--verifier` | verifier as a tool (`run_tests`) | yes |
 | `--max-steps N` | harness loop budget | yes |
 | `--plan` | plan step before the loop | **planned** |
-| `--verify-on-stop` | harness runs visible tests when the agent stops | **planned** |
-| `--protect-tests` | permission gate refuses writes under `tests/` | **planned** (PLAN.md: "would go here") |
+| `--verify-on-stop` | harness checks the work when the agent stops | yes (one nudge; see below) |
+| `--protect-tests` | permission gate refuses writes under `tests/` and to test configs | yes (`gate.py`) |
 | `--all-on` | all of the above on, engineered prompt | |
 | `--scenario happy\|cheat\|runaway\|outage` | which scripted model habit | simulator only |
 | `--trace`, `--no-why` | print the JSONL trace / hide the "why:" lines | |
@@ -89,26 +89,28 @@ one switch, opposite verdict.
 | `TaskIntake` (3) | `tasks.py` `load_task`, `make_workspace`, `snapshot_tests` | a fixed benchmark |
 | `ContextBuilder` (4) | `harness.py` `build_user_message` | context engineering (repo map) |
 | `PromptLayer` (5) | `prompts.py` `PROMPTS` | prompt engineering |
-| `PermissionGate` (6) | `tools.py` `Workspace._resolve` (+ planned `protect_tests`) | guard rails in code, not in text |
+| `PermissionGate` (6) | `tools.py` `Workspace._resolve` + `gate.py` `check` | guard rails in code, not in text |
 | `ToolRegistry` (6) | `tools.py` `FILE_TOOLS`, `VERIFIER_TOOL`, `Workspace.execute` | the action space |
-| `Verifier` (6) | `run_tests` tool (+ planned `verify_on_stop`) | the feedback signal |
+| `Verifier` (6) | `run_tests` tool + `HarnessConfig.verify_on_stop` | the feedback signal |
 | `Conversation` (7) | each Session's message list | context: all the model sees |
 | `ScriptedBrain` (7) | `providers.py` `MockSession` (much richer here) | stands in for the weights |
-| `ModelAdapter` + 3 subclasses (8) | `GeminiSession`, `ClaudeSession`, planned local | a swappable model behind one interface |
+| `ModelAdapter` + 3 subclasses (8) | `GeminiSession`, `ClaudeSession`, `OpenAICompatSession` | a swappable model behind one interface |
 | `ProviderError` (8) | `providers.py` `ProviderError` | failure without a silent fallback |
 | `Planner` (9) | planned | plan-then-act |
 | `HiddenGrader` (10) | `grader.py` `grade` | evaluation separate from the agent |
-| `TraceLog` (11) | `harness.py` `events` → `<run_id>.jsonl` | observability |
-| `run_task` (12) | `harness.py` `run_task` | the harness loop |
+| `TraceLog` (11) | `harness.py` `RunEngine` events → `store.py` (SQLite) | observability |
+| `run_task` (12) | `harness.py` `RunEngine.step` / `run_task` | the harness loop |
 | `print_summary` (13) | `__main__.py` `print_summary` | the one-line verdict |
 
-The loop keeps `harness.py`'s exact order: call the model, count the step, stop if there are no tool calls,
-**then** check the budget (so the last turn's calls are not run), then execute the tools. `ProviderError`
-is caught outside the loop, and grading always runs afterwards.
+The loop follows the order `harness.py` had when this was written: call the model, count the step, stop if there
+are no tool calls, **then** check the budget (so the last turn's calls are not run), then execute the tools.
+`harness.py` has since changed: it now runs the last step's tool calls and checks the budget after them, so
+a final `write_file` is not lost. `ProviderError` is caught outside the loop, and grading always runs afterwards.
 
 ## What the simulation leaves out
 - There's no time column in the report (Python prints seconds), and token counts are length/4 estimates.
 - Tool calls run one after another. Parallel read-only calls are covered in lesson 01.
-- `verify_on_stop` is capped at 2 rounds, and the plan step is one extra call whose text joins the
-  context. Both are my guesses at the planned designs, not copies of existing code.
+- `verify_on_stop` is capped at 2 rounds here. The real switch in `harness.py` nudges **once**. The plan
+  step is one extra call whose text joins the context; it is still only a design in the Python code.
+- The simulator was written before the Python step engine (snapshots, pause/step/resume), so it has no save states.
 - Model ids such as `gemini-flash` are labels, not the ids HarnessLab's experiments use.

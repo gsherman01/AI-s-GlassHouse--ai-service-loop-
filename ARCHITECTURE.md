@@ -2,6 +2,8 @@
 
 **Status:** v1, 2026-12-18. The baseline that the build works from. Features and decisions change only with my yes.
 
+**Legend:** ✅ built · 🟡 partial · 🔨 planned. The status columns were last checked against the code on 2026-12-18. Where this file and the code disagree, the code wins: fix this file.
+
 ## 1. What I'm building, and why
 
 An LLM on its own only predicts text. An AI service wraps it in layers: prompt, context, tools, harness, verifier and evaluation. My question is **where in that loop the service relies on the LLM, how good its output is at each of those points, and what lets it do that job.**
@@ -59,18 +61,18 @@ The lens is coding, because tests give a cheap and honest pass or fail. The user
 
 | # | System | Type | Job | Today |
 |---|---|---|---|---|
-| S1 | Web UI | Frontend | Controls, layer map, run view. No logic | 🔨 |
-| S2 | API server | Backend | Start and steer runs, stream events, serve results | 🔨 |
-| S3 | Harness / run engine | Core | Roles, agent loop, switches, budgets, stop rules | ✅ loop · 🔨 roles |
-| S4 | Model gateway | Adapter | One interface for every provider | ✅ Gemini, Claude, Mock · 🔨 Ollama |
-| S5 | Tools + permission gate | Actions | Read, write, run tests, inside the workspace only | ✅ tools · 🔨 gate |
-| S6 | Context manager | Memory | Repo map, working notes, context budget and compaction | 🟡 repo map |
-| S7 | Checkpoints + issue log | Reliability | Check each role's output; retry or file an issue | 🔨 |
-| S8 | Save states | Control flow | Snapshot every step; pause, step, resume, fork | 🔨 |
+| S1 | Web UI | Frontend | Controls, layer map, run view. No logic | ✅ `harnesslab/web/` |
+| S2 | API server | Backend | Start and steer runs, stream events, serve results | ✅ `api.py`, `worker.py` |
+| S3 | Harness / run engine | Core | Roles, agent loop, switches, budgets, stop rules | ✅ loop, `verify_on_stop` (`harness.py` `RunEngine`) · 🔨 roles R1, R2, R4 |
+| S4 | Model gateway | Adapter | One interface for every provider | ✅ Gemini, Claude, Ollama (OpenAI-compatible), Mock (`providers.py`) |
+| S5 | Tools + permission gate | Actions | Read, write, run tests, inside the workspace only | ✅ `tools.py`, `gate.py` |
+| S6 | Context manager | Memory | Repo map, working notes, context budget and compaction | 🟡 repo map, context-window warning · 🔨 notes, compaction |
+| S7 | Checkpoints + issue log | Reliability | Check each role's output; retry or file an issue | 🟡 issue log for gate, stop check and context window · 🔨 role checkpoints |
+| S8 | Save states | Control flow | Snapshot every step; pause, step, resume, fork | ✅ snapshots, pause/step/resume · 🔨 fork |
 | S9 | Verifier + grader | Evaluation | Run premade tests: visible during, hidden after | ✅ |
-| S10 | Storage + traces | Persistence | Runs, events, snapshots, issues, diffs | 🟡 JSONL |
-| S11 | Report + compare | Evaluation | Tables, runs side by side, failure diagnosis | 🟡 |
-| S12 | Claude Code runner | Comparison | One scenario through Claude Code | ✅ |
+| S10 | Storage + traces | Persistence | Runs, events, snapshots, issues, diffs | ✅ SQLite (`store.py`), workspace git commit per step (when git is installed) · 🔨 diffs view |
+| S11 | Report + compare | Evaluation | Tables, runs side by side, failure diagnosis | 🟡 `report` table, `show` · 🔨 side-by-side compare |
+| S12 | Claude Code runner | Comparison | One scenario through Claude Code | ✅ code (`claude_code.py`) · not yet run |
 
 ## 4. The LLM's roles
 
@@ -81,6 +83,8 @@ The lens is coding, because tests give a cheap and honest pass or fail. The user
 | R3 Act | a coder with tools | tool calls, code changes | valid call; allowed by the gate; within budget | refuse, tell the model |
 | R4 Review | a documenter | what changed and why | mentions the files actually changed | issue |
 | R5 Test-writer | a tester | new tests | fail on the starter | **off**: tests are premade |
+
+Today only **R3 Act** is built: the agent loop. R1, R2 and R4 are the design for the next step.
 
 Every role can be switched off and can use its own model.
 
@@ -106,25 +110,25 @@ The point is not an exact replay: the model may answer differently each time. Th
 
 ## 6. Features (the baseline)
 
-| ID | Feature | Check marker |
-|---|---|---|
-| F01 | Start a run from the web page | Pick task, model, switches → run ID |
-| F02 | Live run view | Events appear as they happen, labelled by role |
-| F03 | Layer map | The current stage is highlighted, live and when paused |
-| F04 | Save state every step | Every step has a snapshot you can open |
-| F05 | Pause / step / resume | Stop, advance one step, continue, also after a server restart |
-| F06 | Fork | From step N with one switch changed → a new run linked to the old |
-| F07 | Local model via Ollama | The same run works with no internet |
-| F08 | Layer switches | Prompt, context, scope, verifier, gate each toggle; all off = bare loop |
-| F09 | Role checkpoints | A bad role output becomes a retry or an issue, never a crash |
-| F10 | Issue log | Each failed check saved with role, input, output, reason |
-| F11 | Protected tests | The model tries to edit a test → refused and logged |
-| F12 | Hidden grading | Pass or fail comes from tests the model never saw |
-| F13 | Compare runs | Two runs side by side: switches, steps, result, issues |
-| F14 | Clear errors | Model down, bad key, empty reply → a message, no traceback |
-| F15 | Claude Code comparison | One scenario, same grader, shown in compare |
-| F16 | Mock model | The whole pipeline runs free, for tests and rehearsal |
-| F17 | Reasoning panel (sideline) | Thinking text shown per step when the model gives it |
+| ID | Feature | Check marker | Status |
+|---|---|---|---|
+| F01 | Start a run from the web page | Pick task, model, switches → run ID | ✅ |
+| F02 | Live run view | Events appear as they happen, labelled by role | ✅ |
+| F03 | Layer map | The current stage is highlighted, live and when paused | ✅ |
+| F04 | Save state every step | Every step has a snapshot you can open | ✅ |
+| F05 | Pause / step / resume | Stop, advance one step, continue, also after a server restart | ✅ mock + Ollama after a restart |
+| F06 | Fork | From step N with one switch changed → a new run linked to the old | 🔨 |
+| F07 | Local model via Ollama | The same run works with no internet | ✅ |
+| F08 | Layer switches | Prompt, context, scope, verifier, gate each toggle; all off = bare loop | 🟡 prompt, context, verifier, gate, stop check · scope 🔨 |
+| F09 | Role checkpoints | A bad role output becomes a retry or an issue, never a crash | 🔨 |
+| F10 | Issue log | Each failed check saved with role, input, output, reason | ✅ |
+| F11 | Protected tests | The model tries to edit a test → refused and logged | ✅ |
+| F12 | Hidden grading | Pass or fail comes from tests the model never saw | ✅ |
+| F13 | Compare runs | Two runs side by side: switches, steps, result, issues | 🔨 |
+| F14 | Clear errors | Model down, bad key, empty reply → a message, no traceback | ✅ |
+| F15 | Claude Code comparison | One scenario, same grader, shown in compare | 🟡 runner built, not in compare |
+| F16 | Mock model | The whole pipeline runs free, for tests and rehearsal | ✅ |
+| F17 | Reasoning panel (sideline) | Thinking text shown per step when the model gives it | 🟡 recorded (Ollama), shown in trace |
 
 ## 7. Decisions
 
