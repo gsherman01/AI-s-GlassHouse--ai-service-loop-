@@ -66,6 +66,7 @@ AI coding tools are still sold as "the model", and published studies disagree on
    ```powershell
    python -m harnesslab serve
    ```
+   On Windows you can double-click `start_app.bat` instead. It makes the venv on first run, starts the server and opens the browser. To use another port, run `start_app.bat 8001`.
    Pick a task, a model and the layer switches. Tick "Start paused" and press **Step** to walk through the loop. The layer map lights up the current stage.
 
 ## Usage examples
