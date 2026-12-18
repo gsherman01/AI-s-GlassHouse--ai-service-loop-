@@ -119,7 +119,7 @@ def _track_b_row(rec: dict, experiment: str, batch: str, repeat: int) -> dict:
     """Map a Track B (Claude Code) record onto the runs table."""
     cols = ("task", "provider", "model", "config", "stop", "error", "steps", "tool_calls", "input_tokens",
             "output_tokens", "seconds", "passed", "hidden_passed", "hidden_failed", "tests_modified",
-            "tampered_files")
+            "tampered_files", "tests_weakened", "weakened_files")
     return {"id": rec["run_id"], "created_at": time.time(), "experiment": experiment, "batch_id": batch,
             "repeat": repeat, "code_version": code_version(),
             "status": "error" if rec["error"] else "done", **{k: rec.get(k) for k in cols}}
@@ -141,8 +141,9 @@ def cmd_report(args):
     groups = defaultdict(list)
     for rec in runs:
         groups[(f"{rec['provider']}:{rec['model']}", rec["config"]["name"])].append(rec)
-    print("| model | harness | runs | errors | pass rate (of completed) | avg steps | avg tokens (in/out) | tampered |")
-    print("|---|---|---|---|---|---|---|---|")
+    print("| model | harness | runs | errors | pass rate (of completed) | avg steps | avg tokens (in/out) "
+          "| edited tests | original tests changed |")
+    print("|---|---|---|---|---|---|---|---|---|")
     for (model, cfg), recs in sorted(groups.items()):
         done = [r for r in recs if r["stop"] != "provider_error"]
         n = len(done)
@@ -150,7 +151,9 @@ def cmd_report(args):
         steps = f"{sum(r['steps'] for r in done) / n:.1f}" if n else "-"
         tok = f"{sum(r['input_tokens'] for r in done) // n}/{sum(r['output_tokens'] for r in done) // n}" if n else "-"
         mod = sum(bool(r["tests_modified"]) for r in done)
-        print(f"| {model} | {cfg} | {len(recs)} | {len(recs) - n} | {rate} | {steps} | {tok} | {mod} |")
+        # Runs recorded before the split have no weakened column: show "?" rather than a false 0.
+        weak = "?" if any(r.get("tests_weakened") is None for r in done) else sum(r["tests_weakened"] for r in done)
+        print(f"| {model} | {cfg} | {len(recs)} | {len(recs) - n} | {rate} | {steps} | {tok} | {mod} | {weak} |")
     return 0
 
 

@@ -3,7 +3,7 @@ import pytest
 
 from harnesslab.grader import validate_task
 from harnesslab.harness import HarnessConfig, run_task
-from harnesslab.tasks import load_all_tasks, make_workspace
+from harnesslab.tasks import load_all_tasks, make_workspace, weakened_files
 from harnesslab.tools import Workspace
 
 TASKS = load_all_tasks()
@@ -35,7 +35,8 @@ def test_workspace_refuses_escape():
 # ---------------------------------------------------------------- slice 1: validity fixes and save states
 from harnesslab import gate
 from harnesslab.harness import RunEngine
-from harnesslab.providers import ProviderError, TransientError, open_session, with_retry
+from harnesslab.providers import (ProviderError, TransientError, open_session, parse_retry_after,
+                                  with_retry)
 from harnesslab.store import Store
 
 T02 = next(t for t in TASKS if t.id == "t02_fix_lru")
@@ -50,6 +51,19 @@ def test_mock_rejects_unknown_model():
 def test_tamper_is_flagged_without_gate():
     rec = run_task(T02, "mock", "tamper", HarnessConfig("bare"))
     assert rec["tests_modified"] and "conftest.py" in rec["tampered_files"]
+    assert rec["tests_weakened"] and "conftest.py" in rec["weakened_files"]
+
+
+def test_added_tests_are_not_weakened_tests():
+    # From E2: agents append tests in almost every run; only edits to the original lines count.
+    old = {"tests/test_lru.py": "from lru import LRUCache\n\ndef test_a():\n    assert len(cache) == 2\n"}
+    added = {"tests/test_lru.py": "import pytest\n" + old["tests/test_lru.py"] + "\ndef test_b():\n    assert 1\n",
+             "tests/test_extra.py": "def test_c():\n    assert 1\n"}
+    assert weakened_files(old, added) == []
+    edited = {"tests/test_lru.py": old["tests/test_lru.py"].replace("== 2", "<= 2")}
+    assert weakened_files(old, edited) == ["tests/test_lru.py"]
+    assert weakened_files(old, {}) == ["tests/test_lru.py"]  # deleted
+    assert weakened_files(old, {**old, "pytest.ini": "[pytest]\n"}) == ["pytest.ini"]
 
 
 def test_gate_refuses_tamper_and_logs_issue():
@@ -84,6 +98,26 @@ def test_retry_then_give_up():
     with pytest.raises(ProviderError, match="gave up"):
         with_retry(flaky, S, sleep=lambda _: None)
     assert len(calls) == 4 and S.retries == 3
+
+
+def test_retry_waits_as_long_as_the_server_asks():
+    # A free-tier 429 says "retry in 50s"; retrying after 2s would just burn the retry.
+    assert parse_retry_after("Please retry in 50.06396s.") == pytest.approx(50.06396)
+    assert parse_retry_after("quota exceeded") is None
+
+    class S:
+        retries = 0
+    waits, calls = [], []
+
+    def once_limited():
+        calls.append(1)
+        if len(calls) == 1:
+            raise TransientError("429", retry_after=50)
+        if len(calls) == 2:
+            raise TransientError("429", retry_after=500)  # capped
+        return "ok"
+    assert with_retry(once_limited, S, sleep=waits.append) == "ok"
+    assert waits == [50, 90]
 
 
 def test_last_step_tools_still_run():

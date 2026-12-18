@@ -22,7 +22,7 @@ from .grader import grade, run_pytest
 from .prompts import PROMPTS
 from .providers import ProviderError, open_session
 from .store import Store
-from .tasks import Task, changed_files, load_task, make_workspace, snapshot_files
+from .tasks import Task, changed_files, load_task, make_workspace, snapshot_files, weakened_files
 from .tools import FILE_TOOLS, VERIFIER_TOOL, Workspace
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -163,14 +163,17 @@ class RunEngine:
     def finish(self, keep_workspace: bool = False) -> dict:
         """Grader stage: hidden tests, tamper check, final record. Returns the run record."""
         outcome = grade(self.task, self.ws.root)
-        tampered = changed_files(self.files_before, snapshot_files(self.ws.root, self.task.solution_files))
+        files_after = snapshot_files(self.ws.root, self.task.solution_files)
+        tampered = changed_files(self.files_before, files_after)
+        weakened = weakened_files(self.files_before, files_after)
         self._log({"type": "grade", "stage": "grader", "step": self.counters["steps"], "passed": outcome.passed,
-                   "hidden_passed": outcome.n_passed, "hidden_failed": outcome.n_failed, "tampered_files": tampered})
+                   "hidden_passed": outcome.n_passed, "hidden_failed": outcome.n_failed, "tampered_files": tampered,
+                   "weakened_files": weakened})
         self.store.update_run(
             self.run_id, status="error" if self.stop == "provider_error" else "done", stop=self.stop,
             error=self.error, seconds=round(time.time() - self.t0, 1), passed=outcome.passed,
             hidden_passed=outcome.n_passed, hidden_failed=outcome.n_failed, tests_modified=bool(tampered),
-            tampered_files=tampered, **self.counters)
+            tampered_files=tampered, tests_weakened=bool(weakened), weakened_files=weakened, **self.counters)
         rec = self.store.get_run(self.run_id)
         if not keep_workspace and self.run_dir is None:
             shutil.rmtree(self.ws.root, ignore_errors=True)

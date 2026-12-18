@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS runs (
     steps INTEGER DEFAULT 0, tool_calls INTEGER DEFAULT 0, retries INTEGER DEFAULT 0, nudges INTEGER DEFAULT 0,
     input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, seconds REAL,
     passed INTEGER, hidden_passed INTEGER, hidden_failed INTEGER,
-    tests_modified INTEGER, tampered_files TEXT,
+    tests_modified INTEGER, tampered_files TEXT, tests_weakened INTEGER, weakened_files TEXT,
     control TEXT DEFAULT 'run', heartbeat REAL
 );
 CREATE TABLE IF NOT EXISTS events (
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS issues (
 CREATE INDEX IF NOT EXISTS events_run ON events (run_id, id);
 """
 
-JSON_FIELDS = {"config", "tampered_files"}
+JSON_FIELDS = {"config", "tampered_files", "weakened_files"}
 
 
 class Store:
@@ -54,7 +54,8 @@ class Store:
     def _add_missing_columns(self):
         """Upgrade a database made by an older version (slice 1 had no control/heartbeat columns)."""
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(runs)")}
-        for col, decl in (("control", "TEXT DEFAULT 'run'"), ("heartbeat", "REAL"), ("nudges", "INTEGER DEFAULT 0")):
+        for col, decl in (("control", "TEXT DEFAULT 'run'"), ("heartbeat", "REAL"), ("nudges", "INTEGER DEFAULT 0"),
+                          ("tests_weakened", "INTEGER"), ("weakened_files", "TEXT")):
             if col not in have:
                 self.db.execute(f"ALTER TABLE runs ADD COLUMN {col} {decl}")
         self.db.commit()
@@ -166,7 +167,7 @@ def _dec(row) -> dict:
     for k in JSON_FIELDS:
         if d.get(k) is not None:
             d[k] = json.loads(d[k])
-    for k in ("passed", "tests_modified"):
+    for k in ("passed", "tests_modified", "tests_weakened"):
         if d.get(k) is not None:
             d[k] = bool(d[k])
     return d
