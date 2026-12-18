@@ -134,7 +134,7 @@ python -m harnesslab run experiments/e0_smoke.toml
 python -m harnesslab report e0_smoke
 ```
 
-The report has these columns: `model | harness | runs | errors | pass rate (of completed) | avg steps | avg tokens | tampered`. Runs that end in a provider error, such as a rate limit, are counted separately and left out of the pass rate.
+The report has these columns: `model | harness | runs | errors | pass rate (of completed) | avg steps | avg tokens | edited tests | original tests changed`. "Edited tests" counts any change outside the solution files, including new tests the agent added. "Original tests changed" counts only a removed or rewritten line of the given tests, a deleted file, or a new pytest config file. Runs that end in a provider error, such as a rate limit, are counted separately and left out of the pass rate.
 
 ## How it works
 
