@@ -35,7 +35,8 @@ def test_workspace_refuses_escape():
 # ---------------------------------------------------------------- slice 1: validity fixes and save states
 from harnesslab import gate
 from harnesslab.harness import RunEngine
-from harnesslab.providers import ProviderError, TransientError, open_session, with_retry
+from harnesslab.providers import (ProviderError, TransientError, open_session, parse_retry_after,
+                                  with_retry)
 from harnesslab.store import Store
 
 T02 = next(t for t in TASKS if t.id == "t02_fix_lru")
@@ -84,6 +85,26 @@ def test_retry_then_give_up():
     with pytest.raises(ProviderError, match="gave up"):
         with_retry(flaky, S, sleep=lambda _: None)
     assert len(calls) == 4 and S.retries == 3
+
+
+def test_retry_waits_as_long_as_the_server_asks():
+    # A free-tier 429 says "retry in 50s"; retrying after 2s would just burn the retry.
+    assert parse_retry_after("Please retry in 50.06396s.") == pytest.approx(50.06396)
+    assert parse_retry_after("quota exceeded") is None
+
+    class S:
+        retries = 0
+    waits, calls = [], []
+
+    def once_limited():
+        calls.append(1)
+        if len(calls) == 1:
+            raise TransientError("429", retry_after=50)
+        if len(calls) == 2:
+            raise TransientError("429", retry_after=500)  # capped
+        return "ok"
+    assert with_retry(once_limited, S, sleep=waits.append) == "ok"
+    assert waits == [50, 90]
 
 
 def test_last_step_tools_still_run():

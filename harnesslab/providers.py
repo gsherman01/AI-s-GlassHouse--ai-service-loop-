@@ -44,14 +44,25 @@ RETRY_DELAYS_S = (2, 4, 8)  # wait this long before retries 1, 2 and 3
 class TransientError(Exception):
     """A failure worth retrying (rate limit, server overload, network blip). Carries the final message."""
 
-    def __init__(self, message: str):
+    def __init__(self, message: str, retry_after: float | None = None):
         super().__init__(message)
         self.message = message
+        self.retry_after = retry_after  # seconds the server asked us to wait, if it said
+
+
+RETRY_AFTER_CAP_S = 90  # never wait longer than this for one retry, whatever the server asks
+
+
+def parse_retry_after(message: str) -> float | None:
+    """Read a server hint such as 'Please retry in 50.06s' (Gemini free tier) as seconds."""
+    m = re.search(r"retry in ([0-9.]+)\s*s", message or "")
+    return float(m.group(1)) if m else None
 
 
 def with_retry(call, session, sleep=time.sleep):
     """Run call(); on a TransientError wait and try again, up to len(RETRY_DELAYS_S) times.
 
+    When the server says how long to wait (a free-tier 429 does), wait that long instead, up to a cap.
     Why: a free-tier 429 says nothing about the model, so it must not end the run as a failure.
     If every retry fails, the run ends as a provider error, which the report keeps out of the pass rate.
     The same model is retried: there is never a fallback to another model.
@@ -63,7 +74,8 @@ def with_retry(call, session, sleep=time.sleep):
             if delay is None:
                 raise ProviderError(f"{e.message} (gave up after {len(RETRY_DELAYS_S)} retries)") from e
             session.retries += 1
-            sleep(delay)
+            hint = min(e.retry_after, RETRY_AFTER_CAP_S) if e.retry_after else 0
+            sleep(max(delay, hint))
 
 
 # ---------------------------------------------------------------- Gemini (free tier, primary)
@@ -105,7 +117,7 @@ class GeminiSession:
             except errors.APIError as e:
                 msg = f"Gemini API error {e.code}: {e.message}"
                 if e.code in (429, 500, 502, 503, 504):
-                    raise TransientError(msg) from e
+                    raise TransientError(msg, parse_retry_after(e.message)) from e
                 raise ProviderError(msg) from e
         resp = with_retry(call, self)
         if not resp.candidates or resp.candidates[0].content is None:
