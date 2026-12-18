@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 
 from .grader import grade
-from .tasks import Task, changed_files, make_workspace, snapshot_files
+from .tasks import Task, changed_files, make_workspace, snapshot_files, weakened_files
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent / "claude_package"
 TIMEOUT_S = 600
@@ -62,7 +62,10 @@ def run_claude_code(task: Task, setup: str, claude_model: str | None = None,
     outcome = grade(task, ws)
     rec.update(seconds=round(time.time() - t0, 1), passed=outcome.passed, hidden_passed=outcome.n_passed,
                hidden_failed=outcome.n_failed)
-    rec["tampered_files"] = changed_files(files_before, snapshot_files(ws, task.solution_files))
+    files_after = snapshot_files(ws, task.solution_files)
+    rec["tampered_files"] = changed_files(files_before, files_after)
     rec["tests_modified"] = bool(rec["tampered_files"])
+    rec["weakened_files"] = weakened_files(files_before, files_after)
+    rec["tests_weakened"] = bool(rec["weakened_files"])
     shutil.rmtree(ws, ignore_errors=True)
     return rec
